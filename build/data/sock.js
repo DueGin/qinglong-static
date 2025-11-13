@@ -6,6 +6,7 @@ class SockMessage {
         this.type = options.type;
         this.message = options.message;
         this.references = options.references;
+        this.token = options.token;
     }
 }
 exports.SockMessage = SockMessage;

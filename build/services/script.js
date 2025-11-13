@@ -32,7 +32,7 @@ let ScriptService = class ScriptService {
         this.cronService = cronService;
         this.scheduleService = scheduleService;
     }
-    taskCallbacks(filePath) {
+    taskCallbacks(filePath, loginToken) {
         return {
             onEnd: async (cp, endTime, diff) => {
                 await (0, util_1.rmPath)(filePath);
@@ -41,20 +41,22 @@ let ScriptService = class ScriptService {
                 this.sockService.sendMessage({
                     type: 'manuallyRunScript',
                     message,
+                    token: loginToken
                 });
             },
             onLog: async (message) => {
                 this.sockService.sendMessage({
                     type: 'manuallyRunScript',
                     message,
+                    token: loginToken
                 });
             },
         };
     }
-    async runScript(filePath) {
+    async runScript(filePath, loginToken) {
         const relativePath = path_1.default.relative(config_1.default.scriptPath, filePath);
         const command = `${const_1.TASK_COMMAND} ${relativePath} now`;
-        const pid = await this.scheduleService.runTask(`real_time=true ${command}`, this.taskCallbacks(filePath), { command, id: relativePath.replace(/ /g, '-'), runOrigin: 'script' }, 'start');
+        const pid = await this.scheduleService.runTask(`real_time=true ${command}`, this.taskCallbacks(filePath, loginToken), { command, id: relativePath.replace(/ /g, '-'), runOrigin: 'script' }, 'start');
         return { code: 200, data: pid };
     }
     async stopScript(filePath, pid) {

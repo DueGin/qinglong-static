@@ -264,6 +264,7 @@ exports.default = (app) => {
         const logger = typedi_1.Container.get('logger');
         try {
             let { filename, content, path } = req.body;
+            const loginToken = (0, util_1.getToken)(req);
             if (!path) {
                 path = '';
             }
@@ -271,7 +272,7 @@ exports.default = (app) => {
             const filePath = (0, path_1.join)(config_1.default.scriptPath, path, `${name}.swap${ext}`);
             await (0, utils_1.writeFileWithLock)(filePath, content || '');
             const scriptService = typedi_1.Container.get(script_1.default);
-            const result = await scriptService.runScript(filePath);
+            const result = await scriptService.runScript(filePath, loginToken);
             res.send(result);
         }
         catch (e) {

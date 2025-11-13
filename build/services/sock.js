@@ -17,6 +17,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const typedi_1 = require("typedi");
 const winston_1 = __importDefault(require("winston"));
+const store_1 = require("../shared/store");
 let SockService = class SockService {
     constructor(logger) {
         this.logger = logger;
@@ -37,6 +38,16 @@ let SockService = class SockService {
         }
     }
     sendMessage(msg) {
+        if (msg.type === 'manuallyRunScript') {
+            store_1.shareStore.getAuthInfo().then(authInfo => {
+                const needSendClients = this.clients.filter(c => {
+                    const headerToken = c.url.replace(`${c.pathname}?token=`, '');
+                    return headerToken === msg.token;
+                });
+                needSendClients.forEach((x) => x.write(JSON.stringify(msg)));
+            });
+            return;
+        }
         this.clients.forEach((x) => {
             x.write(JSON.stringify(msg));
         });
