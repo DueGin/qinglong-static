@@ -17,30 +17,82 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const typedi_1 = require("typedi");
 const winston_1 = __importDefault(require("winston"));
+const sock_1 = require("../data/sock");
 const store_1 = require("../shared/store");
+const lock_1 = __importDefault(require("./lock"));
 let SockService = class SockService {
-    constructor(logger) {
+    constructor(logger, lockService) {
         this.logger = logger;
+        this.lockService = lockService;
         this.clients = [];
+        this.clientIdMap = new Map(); // 连接到clientId的映射
     }
     getClients() {
         return this.clients;
     }
-    addClient(conn) {
+    addClient(conn, clientId) {
         if (this.clients.indexOf(conn) === -1) {
             this.clients.push(conn);
+            if (clientId) {
+                this.clientIdMap.set(conn, clientId);
+            }
         }
     }
     removeClient(conn) {
         const index = this.clients.indexOf(conn);
         if (index !== -1) {
             this.clients.splice(index, 1);
+            this.clientIdMap.delete(conn);
         }
+    }
+    handleMessage(conn, data, clientId, username) {
+        const { type, filePath } = data;
+        switch (type) {
+            case 'acquireLock':
+                if (filePath && clientId) {
+                    const success = this.lockService.acquire(filePath, clientId, username);
+                    const lockInfo = this.lockService.getLockInfo(filePath);
+                    // 回复当前客户端
+                    conn.write(JSON.stringify({
+                        type: success ? 'lockAcquired' : 'lockFailed',
+                        filePath,
+                        success,
+                        lockInfo,
+                    }));
+                    // 广播锁状态更新
+                    this.broadcastLockStatus();
+                }
+                break;
+            case 'releaseLock':
+                if (filePath && clientId) {
+                    this.lockService.release(filePath, clientId);
+                    // 回复当前客户端
+                    conn.write(JSON.stringify({
+                        type: 'lockReleased',
+                        filePath,
+                        success: true,
+                    }));
+                    // 广播锁状态更新
+                    this.broadcastLockStatus();
+                }
+                break;
+            default:
+                // 默认行为：回显原消息
+                conn.write(JSON.stringify(data));
+                break;
+        }
+    }
+    broadcastLockStatus() {
+        const locks = this.lockService.getAllLocks();
+        this.sendMessage(new sock_1.SockMessage({
+            type: 'lockStatus',
+            locks,
+        }));
     }
     sendMessage(msg) {
         if (msg.type === 'manuallyRunScript') {
-            store_1.shareStore.getAuthInfo().then(authInfo => {
-                const needSendClients = this.clients.filter(c => {
+            store_1.shareStore.getAuthInfo().then((authInfo) => {
+                const needSendClients = this.clients.filter((c) => {
                     const headerToken = c.url.replace(`${c.pathname}?token=`, '');
                     return headerToken === msg.token;
                 });
@@ -56,7 +108,7 @@ let SockService = class SockService {
 SockService = __decorate([
     (0, typedi_1.Service)(),
     __param(0, (0, typedi_1.Inject)('logger')),
-    __metadata("design:paramtypes", [winston_1.default.Logger])
+    __metadata("design:paramtypes", [winston_1.default.Logger, lock_1.default])
 ], SockService);
 exports.default = SockService;
 //# sourceMappingURL=sock.js.map

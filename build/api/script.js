@@ -34,8 +34,12 @@ const fs = __importStar(require("fs/promises"));
 const celebrate_1 = require("celebrate");
 const path_1 = require("path");
 const script_1 = __importDefault(require("../services/script"));
+const lock_1 = __importDefault(require("../services/lock"));
+const sock_1 = __importDefault(require("../services/sock"));
 const multer_1 = __importDefault(require("multer"));
 const utils_1 = require("../shared/utils");
+const sock_2 = require("../data/sock");
+const store_1 = require("../shared/store");
 const route = (0, express_1.Router)();
 const storage = multer_1.default.diskStorage({
     destination: function (req, file, cb) {
@@ -93,11 +97,28 @@ exports.default = (app) => {
             file: celebrate_1.Joi.string().required(),
         }).unknown(true),
     }), async (req, res, next) => {
-        var _a;
+        var _a, _b;
         try {
             const scriptService = typedi_1.Container.get(script_1.default);
             const content = await scriptService.getFile(((_a = req.query) === null || _a === void 0 ? void 0 : _a.path) || '', req.query.file);
-            res.send({ code: 200, data: content });
+            // 获取锁状态
+            const lockService = typedi_1.Container.get(lock_1.default);
+            const clientId = req.headers['x-client-id'];
+            const filePath = scriptService.checkFilePath(((_b = req.query) === null || _b === void 0 ? void 0 : _b.path) || '', req.query.file);
+            const lockInfo = {
+                isLocked: false,
+                isOwnLock: false,
+                lockedBy: null,
+            };
+            if (filePath) {
+                const lock = lockService.getLockInfo(filePath);
+                if (lock) {
+                    lockInfo.lockedBy = lock.username;
+                    lockInfo.isOwnLock = !!clientId && lock.clientId === clientId;
+                    lockInfo.isLocked = !lockInfo.isOwnLock;
+                }
+            }
+            res.send({ code: 200, data: { content, lockInfo } });
         }
         catch (e) {
             return next(e);
@@ -132,6 +153,7 @@ exports.default = (app) => {
     }), async (req, res, next) => {
         try {
             let { filename, path, content, originFilename, directory } = req.body;
+            const clientRelativePath = path || '';
             if (!path) {
                 path = config_1.default.scriptPath;
             }
@@ -160,6 +182,18 @@ exports.default = (app) => {
             }
             const originFilePath = (0, path_1.join)(path, `${originFilename.replace(/\//g, '')}`);
             const filePath = (0, path_1.join)(path, `${filename.replace(/\//g, '')}`);
+            // 锁校验
+            const clientId = req.headers['x-client-id'];
+            if (clientId) {
+                const lockService = typedi_1.Container.get(lock_1.default);
+                if (lockService.isLocked(filePath, clientId)) {
+                    const lockInfo = lockService.getLockInfo(filePath);
+                    return res.send({
+                        code: 409,
+                        message: `文件正在被用户 ${lockInfo === null || lockInfo === void 0 ? void 0 : lockInfo.username} 编辑，无法保存`,
+                    });
+                }
+            }
             const fileExists = await (0, util_1.fileExist)(filePath);
             if (fileExists) {
                 await fs.copyFile(originFilePath, (0, path_1.join)(config_1.default.bakPath, originFilename.replace(/\//g, '')));
@@ -168,6 +202,25 @@ exports.default = (app) => {
                 }
             }
             await (0, utils_1.writeFileWithLock)(filePath, content);
+            const sockService = typedi_1.Container.get(sock_1.default);
+            // 新建文件：立即为创建者加锁并广播，避免其他端抢占编辑/调试
+            if (!fileExists && clientId) {
+                const authInfo = await store_1.shareStore.getAuthInfo();
+                const username = (authInfo === null || authInfo === void 0 ? void 0 : authInfo.username) || '';
+                const lockService = typedi_1.Container.get(lock_1.default);
+                lockService.acquire(filePath, clientId, username);
+                sockService.broadcastLockStatus();
+            }
+            // 广播：文件内容已更新（用于其他端提示刷新）
+            const clientFilePath = ['/ql/data/scripts', clientRelativePath, filename]
+                .filter(Boolean)
+                .join('/')
+                .replace(/\/+/g, '/');
+            sockService.sendMessage(new sock_2.SockMessage({
+                type: 'scriptUpdated',
+                filePath: clientFilePath,
+                clientId,
+            }));
             return res.send({ code: 200 });
         }
         catch (e) {
@@ -191,7 +244,30 @@ exports.default = (app) => {
                     message: '暂无权限',
                 });
             }
+            // 锁校验
+            const clientId = req.headers['x-client-id'];
+            if (clientId) {
+                const lockService = typedi_1.Container.get(lock_1.default);
+                if (lockService.isLocked(filePath, clientId)) {
+                    const lockInfo = lockService.getLockInfo(filePath);
+                    return res.send({
+                        code: 409,
+                        message: `文件正在被用户 ${lockInfo === null || lockInfo === void 0 ? void 0 : lockInfo.username} 编辑，无法保存`,
+                    });
+                }
+            }
             await (0, utils_1.writeFileWithLock)(filePath, content);
+            // 广播：文件内容已更新（用于其他端提示刷新）
+            const sockService = typedi_1.Container.get(sock_1.default);
+            const clientFilePath = ['/ql/data/scripts', path || '', filename]
+                .filter(Boolean)
+                .join('/')
+                .replace(/\/+/g, '/');
+            sockService.sendMessage(new sock_2.SockMessage({
+                type: 'scriptUpdated',
+                filePath: clientFilePath,
+                clientId,
+            }));
             return res.send({ code: 200 });
         }
         catch (e) {
@@ -218,7 +294,29 @@ exports.default = (app) => {
                     message: '暂无权限',
                 });
             }
+            const clientId = req.headers['x-client-id'];
+            if (clientId) {
+                const lockService = typedi_1.Container.get(lock_1.default);
+                if (lockService.isLocked(filePath, clientId)) {
+                    const lockInfo = lockService.getLockInfo(filePath);
+                    return res.send({
+                        code: 409,
+                        message: `文件正在被用户 ${lockInfo === null || lockInfo === void 0 ? void 0 : lockInfo.username} 编辑，无法删除`,
+                    });
+                }
+            }
             await (0, util_1.rmPath)(filePath);
+            // 广播：文件已被删除（用于其他端提示）
+            const sockService = typedi_1.Container.get(sock_1.default);
+            const clientFilePath = ['/ql/data/scripts', path, filename]
+                .filter(Boolean)
+                .join('/')
+                .replace(/\/+/g, '/');
+            sockService.sendMessage(new sock_2.SockMessage({
+                type: 'scriptDeleted',
+                filePath: clientFilePath,
+                clientId,
+            }));
             res.send({ code: 200 });
         }
         catch (e) {
@@ -270,6 +368,19 @@ exports.default = (app) => {
             }
             const { name, ext } = (0, path_1.parse)(filename);
             const filePath = (0, path_1.join)(config_1.default.scriptPath, path, `${name}.swap${ext}`);
+            // 锁校验
+            const clientId = req.headers['x-client-id'];
+            const originalFilePath = (0, path_1.join)(config_1.default.scriptPath, path, filename);
+            if (clientId) {
+                const lockService = typedi_1.Container.get(lock_1.default);
+                if (lockService.isLocked(originalFilePath, clientId)) {
+                    const lockInfo = lockService.getLockInfo(originalFilePath);
+                    return res.send({
+                        code: 409,
+                        message: `文件正在被用户 ${lockInfo === null || lockInfo === void 0 ? void 0 : lockInfo.username} 编辑，无法运行`,
+                    });
+                }
+            }
             await (0, utils_1.writeFileWithLock)(filePath, content || '');
             const scriptService = typedi_1.Container.get(script_1.default);
             const result = await scriptService.runScript(filePath, loginToken);
@@ -317,9 +428,43 @@ exports.default = (app) => {
             if (!path) {
                 path = '';
             }
-            const filePath = (0, path_1.join)(config_1.default.scriptPath, path, filename);
+            const scriptService = typedi_1.Container.get(script_1.default);
+            const filePath = scriptService.checkFilePath(path, filename);
+            if (!filePath) {
+                return res.send({
+                    code: 403,
+                    message: '暂无权限',
+                });
+            }
             const newPath = (0, path_1.join)(config_1.default.scriptPath, path, newFilename);
+            const clientId = req.headers['x-client-id'];
+            if (clientId) {
+                const lockService = typedi_1.Container.get(lock_1.default);
+                if (lockService.isLocked(filePath, clientId)) {
+                    const lockInfo = lockService.getLockInfo(filePath);
+                    return res.send({
+                        code: 409,
+                        message: `文件正在被用户 ${lockInfo === null || lockInfo === void 0 ? void 0 : lockInfo.username} 编辑，无法重命名`,
+                    });
+                }
+            }
             await fs.rename(filePath, newPath);
+            // 广播：文件已被重命名（用于其他端提示）
+            const sockService = typedi_1.Container.get(sock_1.default);
+            const oldClientFilePath = ['/ql/data/scripts', path, filename]
+                .filter(Boolean)
+                .join('/')
+                .replace(/\/+/g, '/');
+            const newClientFilePath = ['/ql/data/scripts', path, newFilename]
+                .filter(Boolean)
+                .join('/')
+                .replace(/\/+/g, '/');
+            sockService.sendMessage(new sock_2.SockMessage({
+                type: 'scriptRenamed',
+                oldFilePath: oldClientFilePath,
+                newFilePath: newClientFilePath,
+                clientId,
+            }));
             res.send({ code: 200 });
         }
         catch (e) {

@@ -7,6 +7,13 @@ class SockMessage {
         this.message = options.message;
         this.references = options.references;
         this.token = options.token;
+        this.clientId = options.clientId;
+        this.filePath = options.filePath;
+        this.oldFilePath = options.oldFilePath;
+        this.newFilePath = options.newFilePath;
+        this.lockInfo = options.lockInfo;
+        this.locks = options.locks;
+        this.success = options.success;
     }
 }
 exports.SockMessage = SockMessage;
